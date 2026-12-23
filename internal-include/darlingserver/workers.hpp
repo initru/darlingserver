@@ -47,6 +47,10 @@ namespace DarlingServer {
 		// drain(). With one worker, every RPC cost the epoll thread a futex wake of the worker and a context switch.
 		bool _inline = false;
 		bool _inlineActive = false;
+		// inline mode: the thread that calls drain(), and what wakes it when another thread queues an item. Without it, an
+		// item queued by another thread (Thread::runBlocking()'s worker) waits until the owner wakes for something else.
+		std::thread::id _owner;
+		std::function<void()> _wakeOwner;
 
 		static constexpr unsigned int minimumThreads() {
 			return (Config::singleThreadedWorkQueue) ? 1 : 2;
@@ -134,9 +138,10 @@ namespace DarlingServer {
 		};
 
 	public:
-		WorkQueue(std::function<void(WorkItem)> workerFunction, bool runInline = false):
+		WorkQueue(std::function<void(WorkItem)> workerFunction, bool runInline = false, std::function<void()> wakeOwner = nullptr):
 			_workerFunction(workerFunction),
-			_inline(runInline)
+			_inline(runInline),
+			_wakeOwner(std::move(wakeOwner))
 		{
 			std::scoped_lock lock(_queueMutex);
 			if (_inline) {
@@ -176,6 +181,7 @@ namespace DarlingServer {
 			size_t ran = 0;
 			while (true) {
 				std::unique_lock lock(_queueMutex);
+				_owner = std::this_thread::get_id();
 				if (_workItems.empty()) {
 					return ran;
 				}
@@ -185,6 +191,13 @@ namespace DarlingServer {
 				_workerFunction(std::move(item));
 				++ran;
 			}
+		};
+
+		// Whether items are queued. In inline mode the owner checks this after it reset what `wakeOwner` signals and before
+		// it sleeps: an item queued between its last drain() and the reset has had its signal cleared.
+		bool hasWork() {
+			std::scoped_lock lock(_queueMutex);
+			return !_workItems.empty();
 		};
 
 		/**
@@ -235,6 +248,12 @@ namespace DarlingServer {
 			std::unique_lock lock(_queueMutex);
 			_workItems.push(std::move(workItem));
 			if (_inline) {
+				// the owner looks at the queue again before it sleeps; only other threads have to wake it
+				const bool wake = _wakeOwner && std::this_thread::get_id() != _owner;
+				lock.unlock();
+				if (wake) {
+					_wakeOwner();
+				}
 				return;
 			}
 

@@ -653,7 +653,11 @@ DarlingServer::Server::Server(std::string prefix):
 	_socketPath(_prefix + "/.darlingserver.sock"),
 	_workQueue(std::bind(&Server::_worker, this, std::placeholders::_1),
 		// x86Sim: DSERVER_INLINE=0 brings back the worker thread
-		Config::singleThreadedWorkQueue && !(getenv("DSERVER_INLINE") && strcmp(getenv("DSERVER_INLINE"), "0") == 0))
+		Config::singleThreadedWorkQueue && !(getenv("DSERVER_INLINE") && strcmp(getenv("DSERVER_INLINE"), "0") == 0),
+		[this]() {
+			// a thread resumed by another host thread (Thread::runBlocking()) runs on the epoll thread, which may be asleep
+			eventfd_write(_wakeupFD, 1);
+		})
 {
 	sharedInstancePointer = this;
 
@@ -848,6 +852,11 @@ void DarlingServer::Server::start() {
 			}
 			_wakeupEvents = wantWakeup;
 			_wakeupFired = false;
+		}
+
+		// an item that another thread queued since drain() may have had its wakeup cleared just now
+		if (_workQueue.isInline() && _workQueue.hasWork()) {
+			continue;
 		}
 
 		struct epoll_event events[16];
