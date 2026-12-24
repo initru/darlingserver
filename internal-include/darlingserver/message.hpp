@@ -236,7 +236,11 @@ namespace DarlingServer {
 		 * Every client waits for its reply with no time limit, so one reply left in the queue for ever stalls all of them.
 		 */
 		int retryTimeoutMs() const;
-		bool receiveMany(int socket);
+		/**
+		 * `connected`: `socket` is one end of a connection. Once the other end has closed, recvmmsg() does not say so with a 0
+		 * as recvmsg() does: it gives one more empty message on every call. That is the end here, not a message.
+		 */
+		bool receiveMany(int socket, bool connected = false);
 
 		bool empty() const;
 	};

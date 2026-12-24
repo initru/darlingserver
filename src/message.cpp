@@ -699,7 +699,7 @@ int DarlingServer::MessageQueue::retryTimeoutMs() const {
 	return (_outOfMemory && !_messages.empty()) ? outOfMemoryMs : -1;
 };
 
-bool DarlingServer::MessageQueue::receiveMany(int socket) {
+bool DarlingServer::MessageQueue::receiveMany(int socket, bool connected) {
 	bool canReadMore = true;
 	std::unique_lock lock(_lock);
 	struct mmsghdr mmsgs[16];
@@ -740,6 +740,11 @@ bool DarlingServer::MessageQueue::receiveMany(int socket) {
 
 		try {
 		for (size_t i = 0; i < ret; ++i) {
+			if (connected && mmsgs[i].msg_len == 0) {
+				messages[i] = Message();
+				canReadMore = false;
+				continue;
+			}
 			if (mmsgs[i].msg_hdr.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) {
 				// body or descriptor set did not fit; dropping it here lets its destructor close the received descriptors
 				// (the slot is kept between rounds: replace it, or its descriptors would stay open)
@@ -761,7 +766,7 @@ bool DarlingServer::MessageQueue::receiveMany(int socket) {
 		// x86Sim (Speed 32): a short batch means the queue was empty when recvmmsg() looked. The listener is
 		// edge-triggered and a datagram queued after that look raises a new edge, so the extra pass that only ended in
 		// EAGAIN (one syscall per RPC at low load) is not needed.
-		if (ret > 0 && (size_t)ret < messages.size()) {
+		if (!canReadMore || (ret > 0 && (size_t)ret < messages.size())) {
 			canReadMore = false;
 			break;
 		}

@@ -130,7 +130,8 @@ int DarlingServer::Kqchan::setup() {
 			kqchanLog.debug() << *self << ": socket has pending incoming messages" << kqchanLog.endLog;
 
 			// receive them all
-			while (self->_inbox.receiveMany(self->_socket->fd()));
+			// (the client may have closed its end since this event was made: a hang-up event follows)
+			while (self->_inbox.receiveMany(self->_socket->fd(), true));
 
 			// process the messages
 			try {
