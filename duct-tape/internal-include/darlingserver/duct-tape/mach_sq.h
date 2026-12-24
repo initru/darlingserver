@@ -51,6 +51,9 @@ void dtape_sq_port_leave(struct ipc_port* port, uint32_t reason);
 // the same with the port and its mqueue locked
 void dtape_sq_port_leave_locked(struct ipc_port* port, uint32_t reason);
 
+// the name may mean another port from now on (see dsq_name_ended())
+void dtape_sq_name_ended(struct ipc_space* space, mach_port_name_t name);
+
 // ipc_entry_modified(): the rights of an entry changed. space write-locked
 void dtape_sq_entry_modified(struct ipc_space* space, mach_port_name_t name, struct ipc_entry* entry);
 

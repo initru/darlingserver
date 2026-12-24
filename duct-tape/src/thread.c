@@ -2,6 +2,7 @@
 #include <darlingserver/duct-tape.h>
 #include <darlingserver/duct-tape/task.h>
 #include <darlingserver/duct-tape/thread.h>
+#include <darlingserver/duct-tape/mach_sq.h>
 #include <darlingserver/rpc-supplement.h>
 #include <darlingserver/duct-tape/hooks.internal.h>
 #include <darlingserver/duct-tape/log.h>
@@ -2547,6 +2548,8 @@ kern_return_t thread_set_mach_voucher(thread_t thread, ipc_voucher_t voucher) {
 		}
 	}
 	ipc_voucher_reference(voucher);
+	// the thread itself remembers the name it set last (libsystem_kernel's bsdthread_ctl.c): make it forget
+	dtape_sq_name_ended(thread->task->itk_space, thread->ith_voucher_name);
 	thread_replace_voucher(thread, voucher, MACH_PORT_NULL, ledger);
 	return KERN_SUCCESS;
 };

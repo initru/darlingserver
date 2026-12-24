@@ -937,12 +937,25 @@ void dtape_sq_pset_leave(ipc_pset_t pset)
 	sq_set_drain_members(pset);
 }
 
+void dtape_sq_name_ended(ipc_space_t space, mach_port_name_t name)
+{
+	dtape_sq_region_t* region = space->is_task == TASK_NULL ? NULL :
+		__atomic_load_n(&dtape_task_for_xnu_task(space->is_task)->sq_region, __ATOMIC_ACQUIRE);
+	if (region) {
+		__atomic_fetch_add(dsq_name_ended(&region->view, name), 1, __ATOMIC_RELEASE);
+	}
+}
+
 void dtape_sq_entry_modified(ipc_space_t space, mach_port_name_t name, ipc_entry_t entry)
 {
 	ipc_port_t port;
 	dtape_sq_slot_t* slot;
 	dtape_sq_region_t* region;
 	uint32_t rights;
+
+	if ((entry->ie_bits & MACH_PORT_TYPE_SEND) == 0) {
+		dtape_sq_name_ended(space, name);
+	}
 
 	// only send and receive rights name a port (an object being created has no bits yet and is no port in the mode)
 	if (entry->ie_object == IO_NULL || (entry->ie_bits & (MACH_PORT_TYPE_SEND | MACH_PORT_TYPE_RECEIVE)) == 0 ||

@@ -49,7 +49,7 @@ extern "C" {
 #endif
 
 #define DSQ_MAGIC        0x31515344u // "DSQ1"
-#define DSQ_VERSION      3
+#define DSQ_VERSION      4
 
 #define DSQ_SLOTS        512
 #define DSQ_TNODES       1024        // nodes of the task (in Q), indices [0, DSQ_TNODES)
@@ -59,6 +59,7 @@ extern "C" {
 #define DSQ_NAMES        1024        // name table entries (a power of two)
 #define DSQ_TOKEN_HISTORY 8          // audit token history entries (a power of two)
 #define DSQ_HINTS        8           // hint ring entries per slot (a power of two)
+#define DSQ_NAME_COUNTERS 128        // counters of ended send rights (a power of two)
 #define DSQ_NONE         0xffffu     // "no node"
 
 #define DSQ_NODE_SIZE    256
@@ -161,7 +162,10 @@ typedef struct dsq_s_header {
 	uint32_t token_gen;  // the current generation
 	uint32_t names_seq;  // seqlock of the name table (odd while the server writes it)
 	dsq_token_entry_t tokens[DSQ_TOKEN_HISTORY];
-	uint8_t pad[1024 - 32 - DSQ_TOKEN_HISTORY * sizeof(dsq_token_entry_t)];
+	// Counts the send rights that ended, by name (dsq_name_ended()). While the counter of a name does not change, a
+	// send right that was there is still there, so the name still means the same port. Names share counters.
+	uint32_t names_ended[DSQ_NAME_COUNTERS];
+	uint8_t pad[1024 - 32 - DSQ_TOKEN_HISTORY * sizeof(dsq_token_entry_t) - DSQ_NAME_COUNTERS * sizeof(uint32_t)];
 } dsq_s_header_t;
 
 typedef struct dsq_name_entry {
@@ -252,6 +256,11 @@ static inline dsq_node_t* dsq_node(const dsq_view_t* v, uint32_t index)
 static inline uint64_t dsq_load(const volatile dsq_word_t* p)
 {
 	return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+}
+
+static inline uint32_t* dsq_name_ended(const dsq_view_t* v, uint32_t name)
+{
+	return &v->s->hdr.names_ended[(name >> 8) % DSQ_NAME_COUNTERS]; // the low 8 bits are the name's generation
 }
 
 // --- queue operations -------------------------------------------------------------------------

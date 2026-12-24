@@ -34,6 +34,7 @@
 
 #include <darlingserver/duct-tape.h>
 #include <darlingserver/utility.hpp>
+#include <darlingserver/process-facts.hpp>
 #include <darlingserver/kqchan.hpp>
 #include <darlingserver/rpc.h>
 #include <darlingserver/logging.hpp>
@@ -212,6 +213,9 @@ namespace DarlingServer {
 		std::shared_ptr<const CodeSigning::Image> _csImage;
 		bool _csMayRegister = false;
 		void _resetCodeSigningState();
+
+		ProcessFacts _facts;
+		void _publishFactsLocked();
 
 #if DSERVER_EXTENDED_DEBUG
 		std::unordered_map<uint32_t, uintptr_t> _registeredNames;
@@ -412,6 +416,12 @@ namespace DarlingServer {
 		 * process's forked children and the images it execs stay marked.
 		 */
 		void markSandboxed();
+
+		/**
+		 * Brings the process's entry in the table of darlingserver/process-facts.h up to date. Whatever changes one of
+		 * its facts does this before the change is answered.
+		 */
+		void publishFacts();
 
 		std::string executablePath() const;
 		void setExecutablePath(std::string path);

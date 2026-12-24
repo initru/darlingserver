@@ -498,6 +498,7 @@ void DarlingServer::Process::notifyCheckin(Architecture architecture, bool isFor
 		_resetCodeSigningState();
 		_csState.darling_flags |= kept;
 		_csMayRegister = true;
+		_publishFactsLocked();
 
 		// now replace the main thread's duct-taped thread with a new one
 		auto newThread = dtape_thread_create(_dtapeTask, mainThread->_nstid, mainThread.get());
@@ -1587,6 +1588,7 @@ bool DarlingServer::Process::registerCodeSigningImage(std::shared_ptr<const Code
 	_csState.generation = generation;
 	_csState.darling_flags = (image->state.darling_flags & DSERVER_CS_TRUST_STORE) | kept;
 	_csImage = (image->state.status == dserver_cs_status_valid) ? image : nullptr;
+	_publishFactsLocked();
 
 	return true;
 };
@@ -1605,11 +1607,13 @@ uint32_t DarlingServer::Process::updateCodeSigningFlags(uint32_t set, uint32_t c
 void DarlingServer::Process::denyAttach() {
 	std::unique_lock lock(_rwlock);
 	_csState.darling_flags |= DSERVER_CS_DENY_ATTACH;
+	_publishFactsLocked();
 };
 
 void DarlingServer::Process::markSandboxed() {
 	std::unique_lock lock(_rwlock);
 	_csState.darling_flags |= DSERVER_CS_SANDBOXED;
+	_publishFactsLocked();
 };
 
 std::shared_ptr<DarlingServer::Thread> DarlingServer::Process::_pickS2CThread(void) const {
@@ -1649,6 +1653,20 @@ std::shared_ptr<DarlingServer::Thread> DarlingServer::Process::_pickS2CThread(vo
 	return nullptr;
 };
 
+void DarlingServer::Process::_publishFactsLocked() {
+	if (_dead || !_dtapeTask) {
+		return;
+	}
+	int uid = -1, gid = -1;
+	dtape_task_uidgid(_dtapeTask, -1, -1, &uid, &gid);
+	_facts.publish(_nspid, uid, gid, _csState.darling_flags, is64Bit(), _executablePath);
+};
+
+void DarlingServer::Process::publishFacts() {
+	std::unique_lock lock(_rwlock);
+	_publishFactsLocked();
+};
+
 std::string DarlingServer::Process::executablePath() const {
 	std::shared_lock lock(_rwlock);
 	return _executablePath;
@@ -1660,6 +1678,7 @@ void DarlingServer::Process::setExecutablePath(std::string path) {
 	if (_dtapeTask) {
 		dtape_task_set_executable_path(_dtapeTask, _executablePath.c_str());
 	}
+	_publishFactsLocked();
 };
 
 std::array<uint8_t, 16> DarlingServer::Process::executableUuid() const {
@@ -1881,6 +1900,10 @@ void DarlingServer::Process::notifyDead() {
 		dtape_task_release(self->_dtapeTask);
 	});
 
+	{
+		std::unique_lock lock(_rwlock);
+		_facts.withdraw();
+	}
 	processRegistry().unregisterEntry(shared_from_this());
 };
 
