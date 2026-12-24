@@ -77,6 +77,7 @@ static dtape_mutex_t frozen_lock;
 static struct { int fd; uint64_t size, fp, used; } x86sim_frozen[8];
 static uint64_t x86sim_frozen_clock;
 static int x86sim_frozen_fd(const uint8_t* src, uint64_t size);
+static int x86sim_frozen_match(vm_map_t map, uintptr_t start, uint64_t size);
 static bool x86sim_frozen_enabled(void);
 
 #define MAP_ANONYMOUS 0x20
@@ -744,29 +745,29 @@ kern_return_t vm_map_copyin_common(vm_map_t src_map, vm_map_address_t src_addr, 
 	// x86Sim: a large copy from a task (lsd sends its 8 MB LaunchServices store to every client this way) goes into a
 	// frozen memfd, deduplicated by contents, that the receiver maps MAP_PRIVATE (copy-on-write): receivers share pages.
 	if (len >= 0x100000 && src_map != kernel_map && x86sim_frozen_enabled()) {
-		void* buf = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		int fd = x86sim_frozen_match(src_map, src_addr, len);
+		void* buf = (fd < 0) ? mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : MAP_FAILED;
 		if (buf != MAP_FAILED) {
-			int fd = -1;
 			if (copyinmap(src_map, src_addr, buf, (vm_size_t)len) == KERN_SUCCESS) {
 				fd = x86sim_frozen_fd(buf, len);
 			}
 			munmap(buf, len);
-			vm_map_copy_t copy = (fd >= 0) ? malloc(sizeof(struct vm_map_copy)) : NULL;
-			if (copy) {
-				copy->type = VM_MAP_COPY_KERNEL_BUFFER;
-				copy->size = len;
-				copy->offset = 0;
-				copy->cpy_kdata = NULL;
-				copy->dtape_frozen_fd = fd;
-				if (src_destroy) {
-					vm_map_remove(src_map, vm_map_trunc_page(src_addr, VM_MAP_PAGE_MASK(src_map)), vm_map_round_page(src_addr + len, VM_MAP_PAGE_MASK(src_map)), 0);
-				}
-				*copy_result = copy;
-				return KERN_SUCCESS;
+		}
+		vm_map_copy_t copy = (fd >= 0) ? malloc(sizeof(struct vm_map_copy)) : NULL;
+		if (copy) {
+			copy->type = VM_MAP_COPY_KERNEL_BUFFER;
+			copy->size = len;
+			copy->offset = 0;
+			copy->cpy_kdata = NULL;
+			copy->dtape_frozen_fd = fd;
+			if (src_destroy) {
+				vm_map_remove(src_map, vm_map_trunc_page(src_addr, VM_MAP_PAGE_MASK(src_map)), vm_map_round_page(src_addr + len, VM_MAP_PAGE_MASK(src_map)), 0);
 			}
-			if (fd >= 0) {
-				close(fd);
-			}
+			*copy_result = copy;
+			return KERN_SUCCESS;
+		}
+		if (fd >= 0) {
+			close(fd);
 		}
 	}
 
@@ -991,8 +992,8 @@ static vm_prot_t dtape_prot_from_region(int protection) {
 };
 
 
-// x86Sim: whether [start, start + size) of the task holds the same bytes as the descriptor's memfd at byte_offset
-static bool dtape_region_matches_descriptor(vm_map_t map, uintptr_t start, size_t size, dtape_map_shared_descriptor_t* descriptor, uint64_t byte_offset) {
+// x86Sim: whether [start, start + size) of the task holds the same bytes as the memfd at byte_offset
+static bool dtape_region_matches_memfd(vm_map_t map, uintptr_t start, size_t size, int memfd, uint64_t byte_offset) {
 	static __thread char* buf;
 	const size_t chunk = 256 * 1024;
 	if (!buf && !(buf = malloc(chunk))) {
@@ -1000,7 +1001,7 @@ static bool dtape_region_matches_descriptor(vm_map_t map, uintptr_t start, size_
 	}
 	uint64_t map_start = byte_offset & ~4095ULL;
 	size_t lead = byte_offset - map_start;
-	char* src = mmap(NULL, size + lead, PROT_READ, MAP_SHARED, descriptor->memfd, map_start);
+	char* src = mmap(NULL, size + lead, PROT_READ, MAP_SHARED, memfd, map_start);
 	if (src == MAP_FAILED) {
 		return false;
 	}
@@ -1571,7 +1572,7 @@ static kern_return_t dtape_share_region(vm_map_t map, uintptr_t start, size_t si
 	// allocates every MTLBuffer that way and hands it to the service with xpc_shmem_create, and neither side saw the
 	// other's later writes (GPU results never reached the app).
 	if (count == 1 && !region_info.shared && existing[0]->address <= start && existing[0]->address + existing[0]->size >= start + size &&
-		!dtape_region_matches_descriptor(map, start, size, existing[0]->descriptor, (existing[0]->page_offset << map->dtape_page_shift) + (start - existing[0]->address))) {
+		!dtape_region_matches_memfd(map, start, size, existing[0]->descriptor->memfd, (existing[0]->page_offset << map->dtape_page_shift) + (start - existing[0]->address))) {
 		// private memory whose contents differ from the entry's memfd: the entry is stale. (Private memory with
 		// the same contents keeps its entry, as before: lsd's 6.5 MB store shows up private again on every send.)
 		// Hand out a snapshot of the current contents and leave the process's mapping alone (no remap under a
@@ -1755,6 +1756,32 @@ static int x86sim_frozen_fd(const uint8_t* src, uint64_t size) {
 	dtape_mutex_unlock(&frozen_lock);
 	return result;
 };
+// A dup'd fd of the kept snapshot that holds the same bytes as [start, start + size) of the task, or -1. lsd sends its store
+// ~40 times in a phone's boot, mostly unchanged: comparing it in pieces takes a third of the time of copying it whole into
+// new memory (a page fault per page) to find the same snapshot. The last one used is tried first.
+static int x86sim_frozen_match(vm_map_t map, uintptr_t start, uint64_t size) {
+	int result = -1;
+	dtape_mutex_lock(&frozen_lock);
+	for (uint64_t before = UINT64_MAX; result < 0;) {
+		int at = -1;
+		for (int i = 0; i < 8; i++) {
+			if (x86sim_frozen[i].used && x86sim_frozen[i].size == size && x86sim_frozen[i].used < before &&
+				(at < 0 || x86sim_frozen[i].used > x86sim_frozen[at].used)) {
+				at = i;
+			}
+		}
+		if (at < 0) {
+			break;
+		}
+		before = x86sim_frozen[at].used;
+		if (dtape_region_matches_memfd(map, start, size, x86sim_frozen[at].fd, 0)) {
+			x86sim_frozen[at].used = ++x86sim_frozen_clock;
+			result = dup(x86sim_frozen[at].fd);
+		}
+	}
+	dtape_mutex_unlock(&frozen_lock);
+	return result;
+}
 static int x86sim_frozen_snapshot(int memfd, uint64_t offset, uint64_t size) {
 	if (!x86sim_frozen_enabled()) {
 		return -1;
