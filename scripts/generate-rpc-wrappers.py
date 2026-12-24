@@ -1276,6 +1276,11 @@ calls = [
 		('address', 'uint64_t'),
 		('size', 'uint64_t'),
 	], []),
+
+	# the read-only table of darlingserver/process-facts.h. appended so existing call numbers stay stable
+	('process_facts_attach', [], [
+		('table', '@fd'),
+	]),
 ]
 
 ALLOWED_PRIVATE_TYPES = [

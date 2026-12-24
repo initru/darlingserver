@@ -37,6 +37,7 @@
 #include <sys/random.h>
 #include <darlingserver/mach-sq.h>
 #include <darlingserver/rpc-ring-lane.hpp>
+#include <darlingserver/process-facts.hpp>
 #include <darlingserver/kernel-control.hpp>
 #include <darlingserver/kqchan.hpp>
 #include <utility> // x86Sim
@@ -1171,6 +1172,9 @@ void DarlingServer::Call::Uidgid::processCall() {
 			// HACK
 			// we shouldn't need to access _dtapeTask; Process should provide a method for this (but it doesn't yet because i'm not sure how to make that API feel at-home in C++)
 			dtape_task_uidgid(process->_dtapeTask, _body.new_uid, _body.new_gid, &uid, &gid);
+			if (_body.new_uid != -1 || _body.new_gid != -1) {
+				process->publishFacts();
+			}
 		} else {
 			code = -ESRCH;
 		}
@@ -1460,34 +1464,6 @@ void DarlingServer::Call::WorkIntervalInstance::processCall() {
 		_body.finish, _body.complexity));
 };
 
-// one object of a shared message queue region: a sealed memfd the server keeps mapped read-write
-static int makeSharedQueueObject(const char* name, size_t size, unsigned int seals, void** mapping) {
-	int fd = memfd_create(name, MFD_CLOEXEC | MFD_ALLOW_SEALING);
-	if (fd < 0) {
-		return -errno;
-	}
-	if (ftruncate(fd, size) < 0) {
-		int code = -errno;
-		close(fd);
-		return code;
-	}
-	void* map = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-	if (map == MAP_FAILED) {
-		int code = -errno;
-		close(fd);
-		return code;
-	}
-	// the server's mapping exists before F_SEAL_FUTURE_WRITE, so it stays writable while the task's can't be
-	if (fcntl(fd, F_ADD_SEALS, seals) < 0) {
-		int code = -errno;
-		munmap(map, size);
-		close(fd);
-		return code;
-	}
-	*mapping = map;
-	return fd;
-};
-
 void DarlingServer::Call::MachSqAttach::processCall() {
 	int code = 0;
 	int sFD = -1;
@@ -1498,13 +1474,13 @@ void DarlingServer::Call::MachSqAttach::processCall() {
 	if (auto thread = _thread.lock()) {
 		if (auto process = thread->process()) {
 			// S is the server's (the task maps it read-only); Q is shared. neither can change size
-			sFD = makeSharedQueueObject("darling-mach-sq-s", DSQ_S_SIZE,
+			sFD = createSharedObject("darling-mach-sq-s", DSQ_S_SIZE,
 				F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_FUTURE_WRITE | F_SEAL_SEAL, &sMap);
 			if (sFD < 0) {
 				code = sFD;
 				sFD = -1;
 			} else {
-				qFD = makeSharedQueueObject("darling-mach-sq-q", DSQ_Q_SIZE,
+				qFD = createSharedObject("darling-mach-sq-q", DSQ_Q_SIZE,
 					F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL, &qMap);
 				if (qFD < 0) {
 					code = qFD;
@@ -1541,6 +1517,13 @@ void DarlingServer::Call::MachSqAttach::processCall() {
 
 	// the reply takes ownership of the descriptors; the task maps them and closes them
 	_sendReply(code, sFD, qFD);
+};
+
+void DarlingServer::Call::ProcessFactsAttach::processCall() {
+	// the reply takes ownership of its descriptor
+	const int table = ProcessFacts::tableDescriptor();
+	const int fd = table < 0 ? -1 : fcntl(table, F_DUPFD_CLOEXEC, 0);
+	_sendReply(table < 0 ? table : fd < 0 ? -errno : 0, fd);
 };
 
 static DarlingServer::Log systemConfigLog("sysconfig");

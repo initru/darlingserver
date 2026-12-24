@@ -10,7 +10,8 @@ struct ledger { bool alive = true; uint64_t credit = 0; };
 typedef ledger* ledger_t;
 struct ipc_voucher { int refs = 1; ledger bill; };
 typedef ipc_voucher* ipc_voucher_t;
-struct thread { ipc_voucher_t ith_voucher; mach_port_name_t ith_voucher_name; ledger_t t_bankledger; uint64_t t_deduct_bank_ledger_time; };
+struct task { int itk_space; };
+struct thread { task* task; ipc_voucher_t ith_voucher; mach_port_name_t ith_voucher_name; ledger_t t_bankledger; uint64_t t_deduct_bank_ledger_time; };
 typedef thread* thread_t;
 struct dtape_thread_t { thread xnu_thread; void* context; bool bank_cpu_sample_valid; };
 
@@ -29,7 +30,9 @@ static void check(bool ok, const char* what) {
 	failures += !ok;
 }
 
-static dtape_thread_t self;
+static task selfTask;
+static dtape_thread_t self { { &selfTask } };
+static mach_port_name_t endedName = MACH_PORT_DEAD;
 static ipc_voucher named;
 static uint64_t cpuTime = 0;
 static bool billedDead = false;
@@ -52,6 +55,7 @@ static void ledger_credit_nocheck(ledger_t l, int, uint64_t amount) {
 	billedDead |= !l->alive;
 	l->credit += amount;
 }
+static void dtape_sq_name_ended(int, mach_port_name_t name) { endedName = name; }
 static void ipc_voucher_reference(ipc_voucher_t v) { if (v) ++v->refs; }
 static void ipc_voucher_release(ipc_voucher_t v) { if (v && --v->refs == 0) v->bill.alive = false; }
 static ipc_voucher_t convert_port_name_to_voucher(mach_port_name_t) { ipc_voucher_reference(&named); return &named; }
@@ -81,5 +85,9 @@ int main() {
 	check(second.bill.credit == 10000000, "thread_set_voucher_name: its ledger got the thread's time");
 	check(!billedDead, "thread_set_voucher_name: before it was released");
 	check(self.xnu_thread.ith_voucher == &named && self.xnu_thread.ith_voucher_name == 1 && self.xnu_thread.t_bankledger == &named.bill, "the thread has the new voucher and its ledger");
+
+	ipc_voucher third;
+	thread_set_mach_voucher(current_thread(), &third);
+	check(endedName == 1, "thread_set_mach_voucher: the thread's own record of the name it set is out of date");
 	return failures != 0;
 }

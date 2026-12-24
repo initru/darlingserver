@@ -130,6 +130,7 @@ add_executable(darlingserver
 	src/registry.cpp
 	src/logging.cpp
 	src/process.cpp
+	src/process-facts.cpp
 	src/thread.cpp
 	src/fastcontext.cpp
 	src/hw-breakpoints.cpp
