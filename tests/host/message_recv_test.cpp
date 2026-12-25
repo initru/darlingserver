@@ -1,6 +1,6 @@
 // MessageQueue::receiveMany over real AF_UNIX sockets: a datagram that did not fit the receive buffer
 // (MSG_TRUNC for the body, MSG_CTRUNC for the descriptors) must not be queued, and the descriptors it
-// carried must not stay open. src/message.cpp is compiled unchanged.
+// carried must not stay open. The end of a connection is not a message. src/message.cpp is compiled unchanged.
 #include <darlingserver/message.hpp>
 #include <cstdio>
 #include <cstring>
@@ -116,6 +116,23 @@ int main(int, char** argv) {
 		CHECK(n == 1, "[seqpacket] the record after the dropped ones is queued");
 		close(sp[0]);
 		close(sp[1]);
+	}
+	for (size_t width : {1, 16}) {
+		// a kqchan's client closes its end after the server saw a message there and before it reads. recvmmsg() then gives
+		// that message and after it empty ones without end: they were queued until the server had taken all memory
+		int sp[2];
+		socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sp);
+		fcntl(sp[0], F_SETFL, O_NONBLOCK);
+		MessageQueue q(width);
+		sendWithFds(sp[1], nullptr, 32, 0);
+		close(sp[1]);
+		alarm(5); // (the endless read ends the test here)
+		bool more = q.receiveMany(sp[0], true);
+		alarm(0);
+		std::printf("  receive width %zu\n", width);
+		CHECK(!more && drain(q, &descs) == 1, "[seqpacket] the last record before the end of the connection is queued, and nothing after it");
+		CHECK(!q.receiveMany(sp[0], true) && q.empty(), "[seqpacket] a closed connection has nothing more to read");
+		close(sp[0]);
 	}
 	{
 		// a batch shorter than the 16 message slots means the socket is drained; a full batch must be followed up
